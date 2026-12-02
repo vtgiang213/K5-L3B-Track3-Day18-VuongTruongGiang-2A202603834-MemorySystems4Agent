@@ -46,15 +46,19 @@ class BaselineAgent:
         - có thể thêm key khác, ví dụ `"prompt_tokens"`, `"mode"`
         """
 
-        raise NotImplementedError
+        return self._reply_offline(f"{thread_id!r}:{user_id}", message)
 
     def token_usage(self, thread_id: str) -> int:
         # TODO CP2: return cumulative agent token count for one thread.
-        raise NotImplementedError
+        prefix = f"{thread_id!r}:"
+        return sum(session.token_usage for key, session in self.sessions.items() if key.startswith(prefix))
 
     def prompt_token_usage(self, thread_id: str) -> int:
         # TODO CP2: estimate how much prompt context this baseline kept processing.
-        raise NotImplementedError
+        prefix = f"{thread_id!r}:"
+        return sum(
+            session.prompt_tokens_processed for key, session in self.sessions.items() if key.startswith(prefix)
+        )
 
     def compaction_count(self, thread_id: str) -> int:
         # Baseline has no compact memory.
@@ -74,7 +78,31 @@ class BaselineAgent:
         - Never remember facts across different thread ids
         """
 
-        raise NotImplementedError
+        import re
+
+        from memory_store import PROFILE_FIELDS, extract_profile_updates
+        from vi_text import normalize_text
+
+        session = self.sessions.setdefault(thread_id, SessionState())
+        query = normalize_text(message).casefold()
+        if "?" in query or re.search(r"\b(?:nhắc lại|nhớ lại|tóm tắt|gì|ở đâu|thế nào)\b", query):
+            facts: dict[str, str] = {}
+            for prior in session.messages:
+                if prior["role"] == "user":
+                    facts.update(extract_profile_updates(prior["content"]))
+            if facts:
+                answer = "\n".join(f"- {PROFILE_FIELDS[key]}: {value}" for key, value in facts.items())
+            else:
+                answer = "Mình chưa có thông tin đó trong cuộc trò chuyện này."
+        else:
+            answer = "Mình đã ghi nhận nội dung bạn vừa nói."
+
+        session.messages.append({"role": "user", "content": message})
+        prompt_tokens = sum(estimate_tokens(item["content"]) for item in session.messages)
+        session.messages.append({"role": "assistant", "content": answer})
+        session.token_usage += estimate_tokens(message) + estimate_tokens(answer)
+        session.prompt_tokens_processed += prompt_tokens
+        return {"response": answer, "prompt_tokens": prompt_tokens, "mode": "offline"}
 
     def _maybe_build_langchain_agent(self):
         """TUỲ CHỌN (bonus live mode) — bỏ qua được nếu chỉ làm offline.
